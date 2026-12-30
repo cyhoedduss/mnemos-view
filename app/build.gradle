@@ -4,10 +4,21 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'com.cyhoedduss.view'
-        minSdk 26
+        minSdk 29
         // 34: adjustResize klasik tetap berlaku (tanpa edge-to-edge paksa)
         targetSdk 34
-        versionCode 1
-        versionName '0.1'
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() + 2)
+        versionName '0.3'
     }
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('KEYSTORE_FILE') ?: 'tidak-ada.p12')
+            storeType 'pkcs12'
+            storePassword System.getenv('KEYSTORE_PASS')
+            keyAlias 'mnemos'
+            keyPassword System.getenv('KEYSTORE_PASS')
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.release } }
+    lint { checkReleaseBuilds false }
 }

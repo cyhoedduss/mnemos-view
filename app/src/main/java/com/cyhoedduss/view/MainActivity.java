@@ -1,6 +1,15 @@
 package com.cyhoedduss.view;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.widget.Toast;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -53,7 +62,14 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (isLocal(u)) return false;
+                if (isLocal(u)) {
+                    String path = u.getPath();
+                    if (path != null && path.startsWith("/api/file/")) {
+                        save(u);
+                        return true;
+                    }
+                    return false;
+                }
                 String sc = u.getScheme();
                 if (r.hasGesture() && ("http".equals(sc) || "https".equals(sc))) {
                     try {
@@ -67,6 +83,51 @@ public class MainActivity extends Activity {
         if (!open(getIntent())) {
             web.loadData("Buka Web Chat dari MNEMOS.", "text/plain; charset=utf-8", "utf-8");
         }
+    }
+
+    // Simpan file dari MNEMOS ke folder Download/MNEMOS
+    private void save(final Uri u) {
+        new Thread(() -> {
+            String msg = "Gagal menyimpan file";
+            ContentResolver cr = getContentResolver();
+            Uri item = null;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(u.toString()).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(15000);
+                if (c.getResponseCode() != 200) throw new java.io.IOException("HTTP");
+                String name = u.getLastPathSegment();
+                name = name.substring(name.lastIndexOf('/') + 1);
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, c.getContentType());
+                v.put(MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/MNEMOS");
+                item = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                try (InputStream in = c.getInputStream();
+                        OutputStream out = cr.openOutputStream(item)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                msg = "Tersimpan di Download/MNEMOS";
+            } catch (Exception e) {
+                if (item != null) cr.delete(item, null, null);
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            final String text = msg;
+            runOnUiThread(() ->
+                    Toast.makeText(this, text, Toast.LENGTH_SHORT).show());
+        }).start();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack();
+        else moveTaskToBack(true);
     }
 
     @Override
