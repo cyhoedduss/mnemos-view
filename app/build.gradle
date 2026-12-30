@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.cyhoedduss.view'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.cyhoedduss.view'
+        minSdk 26
+        // 34: adjustResize klasik tetap berlaku (tanpa edge-to-edge paksa)
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+}
