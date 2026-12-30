@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private String pendingSpeakLang = "id-ID";
     private float pendingSpeakRate = 1.0f;
     private float pendingSpeakPitch = 1.0f;
+    private int pendingSpeakQueue = TextToSpeech.QUEUE_FLUSH;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -171,6 +172,20 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void speak(final String text, final String lang, final double rate, final double pitch) {
+            speakWithMode(text, lang, rate, pitch, TextToSpeech.QUEUE_FLUSH);
+        }
+
+        @JavascriptInterface
+        public void enqueueSpeak(final String text) {
+            speakWithMode(text, "id-ID", 1.0, 1.0, TextToSpeech.QUEUE_ADD);
+        }
+
+        @JavascriptInterface
+        public void enqueueSpeak(final String text, final String lang, final double rate, final double pitch) {
+            speakWithMode(text, lang, rate, pitch, TextToSpeech.QUEUE_ADD);
+        }
+
+        private void speakWithMode(final String text, final String lang, final double rate, final double pitch, final int queueMode) {
             runOnUiThread(() -> {
                 if (web == null || !isLocalUrl(web.getUrl())) return;
                 if (text == null || text.trim().isEmpty()) return;
@@ -178,14 +193,19 @@ public class MainActivity extends Activity {
                 float clampedRate = clamp((float) rate, 0.5f, 2.0f);
                 float clampedPitch = clamp((float) pitch, 0.5f, 2.0f);
                 if (!ttsReady) {
-                    pendingSpeakText = text;
+                    if (queueMode == TextToSpeech.QUEUE_ADD && pendingSpeakText != null) {
+                        pendingSpeakText = pendingSpeakText + " " + text;
+                    } else {
+                        pendingSpeakText = text;
+                        pendingSpeakQueue = queueMode;
+                    }
                     pendingSpeakLang = targetLang;
                     pendingSpeakRate = clampedRate;
                     pendingSpeakPitch = clampedPitch;
                     ensureTts();
                     return;
                 }
-                speakNow(text, targetLang, clampedRate, clampedPitch);
+                speakNow(text, targetLang, clampedRate, clampedPitch, queueMode);
             });
         }
 
@@ -254,7 +274,9 @@ public class MainActivity extends Activity {
                 if (pendingSpeakText != null) {
                     String t = pendingSpeakText;
                     pendingSpeakText = null;
-                    speakNow(t, pendingSpeakLang, pendingSpeakRate, pendingSpeakPitch);
+                    int qm = pendingSpeakQueue;
+                    pendingSpeakQueue = TextToSpeech.QUEUE_FLUSH;
+                    speakNow(t, pendingSpeakLang, pendingSpeakRate, pendingSpeakPitch, qm);
                 }
             } else {
                 ttsReady = false;
@@ -264,7 +286,7 @@ public class MainActivity extends Activity {
         }));
     }
 
-    private void speakNow(String text, String langTag, float rate, float pitch) {
+    private void speakNow(String text, String langTag, float rate, float pitch, int queueMode) {
         if (tts == null || !ttsReady) return;
         try {
             Locale loc = Locale.forLanguageTag(langTag);
@@ -272,7 +294,7 @@ public class MainActivity extends Activity {
             if (!preferredVoiceName.isEmpty()) applyPreferredVoice();
             tts.setSpeechRate(rate);
             tts.setPitch(pitch);
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mnemos_tts");
+            tts.speak(text, queueMode, null, "mnemos_tts_" + System.nanoTime());
         } catch (Exception e) {
             emitVoiceEvent("error", "Gagal memutar suara.");
         }

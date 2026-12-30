@@ -8,7 +8,7 @@ android {
         // 34: adjustResize klasik tetap berlaku (tanpa edge-to-edge paksa)
         targetSdk 34
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() + 2)
-        versionName '0.6'
+        versionName '0.6.1'
     }
     signingConfigs {
         release {
