@@ -47,6 +47,10 @@ public class MainActivity extends Activity {
     private volatile boolean ttsReady = false;
     private boolean ttsInitializing = false;
     private String preferredVoiceName = "";
+    private String appliedLang = "";
+    private String appliedVoice = "";
+    private float appliedRate = -1.0f;
+    private float appliedPitch = -1.0f;
     private String pendingSpeakText = null;
     private String pendingSpeakLang = "id-ID";
     private float pendingSpeakRate = 1.0f;
@@ -289,11 +293,22 @@ public class MainActivity extends Activity {
     private void speakNow(String text, String langTag, float rate, float pitch, int queueMode) {
         if (tts == null || !ttsReady) return;
         try {
-            Locale loc = Locale.forLanguageTag(langTag);
-            tts.setLanguage(loc);
-            if (!preferredVoiceName.isEmpty()) applyPreferredVoice();
-            tts.setSpeechRate(rate);
-            tts.setPitch(pitch);
+            if (!langTag.equals(appliedLang)) {
+                tts.setLanguage(Locale.forLanguageTag(langTag));
+                appliedLang = langTag;
+                appliedVoice = "";
+            }
+            if (!preferredVoiceName.isEmpty() && !preferredVoiceName.equals(appliedVoice)) {
+                applyPreferredVoice();
+            }
+            if (Math.abs(rate - appliedRate) > 0.001f) {
+                tts.setSpeechRate(rate);
+                appliedRate = rate;
+            }
+            if (Math.abs(pitch - appliedPitch) > 0.001f) {
+                tts.setPitch(pitch);
+                appliedPitch = pitch;
+            }
             tts.speak(text, queueMode, null, "mnemos_tts_" + System.nanoTime());
         } catch (Exception e) {
             emitVoiceEvent("error", "Gagal memutar suara.");
@@ -308,6 +323,7 @@ public class MainActivity extends Activity {
             for (Voice v : voices) {
                 if (preferredVoiceName.equals(v.getName())) {
                     tts.setVoice(v);
+                    appliedVoice = preferredVoiceName;
                     return;
                 }
             }
