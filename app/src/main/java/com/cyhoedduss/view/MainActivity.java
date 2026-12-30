@@ -1,35 +1,56 @@
 package com.cyhoedduss.view;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
-import android.os.Environment;
-import android.provider.MediaStore;
-import android.widget.Toast;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import android.content.Intent;
-import android.net.Uri;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1;
+    private static final int VOICE = 2;
     private WebView web;
     private ValueCallback<Uri[]> pending;
+    private volatile boolean currentPageLocal = false;
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
+    private boolean ttsInitializing = false;
+    private String preferredVoiceName = "";
+    private String pendingSpeakText = null;
+    private String pendingSpeakLang = "id-ID";
+    private float pendingSpeakRate = 1.0f;
+    private float pendingSpeakPitch = 1.0f;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -42,6 +63,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+        web.addJavascriptInterface(new VoiceBridge(), "MnemosVoice");
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb,
@@ -68,6 +90,16 @@ public class MainActivity extends Activity {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                currentPageLocal = isLocalUrl(url);
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                currentPageLocal = isLocalUrl(url);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 if (isLocal(u)) {
@@ -93,8 +125,189 @@ public class MainActivity extends Activity {
         });
         setContentView(web);
         if (!open(getIntent())) {
+            currentPageLocal = false;
             web.loadData("Buka Web Chat dari MNEMOS.", "text/plain; charset=utf-8", "utf-8");
         }
+    }
+
+    private class VoiceBridge {
+        @JavascriptInterface
+        public boolean available() {
+            if (!currentPageLocal) return false;
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            return intent.resolveActivity(getPackageManager()) != null;
+        }
+
+        @JavascriptInterface
+        public void listen() {
+            listen("id-ID");
+        }
+
+        @JavascriptInterface
+        public void listen(final String lang) {
+            runOnUiThread(() -> {
+                if (web == null || !isLocalUrl(web.getUrl())) return;
+                String targetLang = (lang == null || lang.trim().isEmpty()) ? "id-ID" : lang.trim();
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLang);
+                intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara sekarang...");
+                try {
+                    startActivityForResult(intent, VOICE);
+                } catch (ActivityNotFoundException e) {
+                    emitVoiceEvent("error", "Layanan suara tidak tersedia di perangkat ini.");
+                } catch (Exception e) {
+                    emitVoiceEvent("error", "Gagal membuka dialog suara.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void speak(final String text) {
+            speak(text, "id-ID", 1.0, 1.0);
+        }
+
+        @JavascriptInterface
+        public void speak(final String text, final String lang, final double rate, final double pitch) {
+            runOnUiThread(() -> {
+                if (web == null || !isLocalUrl(web.getUrl())) return;
+                if (text == null || text.trim().isEmpty()) return;
+                String targetLang = (lang == null || lang.trim().isEmpty()) ? "id-ID" : lang.trim();
+                float clampedRate = clamp((float) rate, 0.5f, 2.0f);
+                float clampedPitch = clamp((float) pitch, 0.5f, 2.0f);
+                if (!ttsReady) {
+                    pendingSpeakText = text;
+                    pendingSpeakLang = targetLang;
+                    pendingSpeakRate = clampedRate;
+                    pendingSpeakPitch = clampedPitch;
+                    ensureTts();
+                    return;
+                }
+                speakNow(text, targetLang, clampedRate, clampedPitch);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeak() {
+            runOnUiThread(() -> {
+                if (web == null || !isLocalUrl(web.getUrl())) return;
+                pendingSpeakText = null;
+                if (tts != null) tts.stop();
+            });
+        }
+
+        @JavascriptInterface
+        public void setVoice(final String name) {
+            runOnUiThread(() -> {
+                if (web == null || !isLocalUrl(web.getUrl())) return;
+                preferredVoiceName = name == null ? "" : name.trim();
+                if (tts != null && ttsReady) applyPreferredVoice();
+            });
+        }
+
+        @JavascriptInterface
+        public String listVoices(final String lang) {
+            if (!currentPageLocal) return "[]";
+            if (!ttsReady || tts == null) {
+                runOnUiThread(MainActivity.this::ensureTts);
+                return "[]";
+            }
+            String filter = lang == null ? "" : lang.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+            String filterPrefix = filter.contains("-") ? filter.split("-", 2)[0] : filter;
+            JSONArray out = new JSONArray();
+            try {
+                Set<Voice> voices = tts.getVoices();
+                if (voices != null) {
+                    for (Voice v : voices) {
+                        Locale loc = v.getLocale();
+                        String tag = loc == null ? "" : loc.toLanguageTag();
+                        String tagLow = tag.toLowerCase(Locale.ROOT);
+                        if (!filterPrefix.isEmpty()
+                                && !tagLow.equals(filter)
+                                && !tagLow.startsWith(filterPrefix + "-")
+                                && !tagLow.equals(filterPrefix)) {
+                            continue;
+                        }
+                        JSONObject item = new JSONObject();
+                        item.put("name", v.getName());
+                        item.put("locale", tag);
+                        item.put("network", v.isNetworkConnectionRequired());
+                        out.put(item);
+                    }
+                }
+            } catch (Exception ignored) { }
+            return out.toString();
+        }
+    }
+
+    private void ensureTts() {
+        if (ttsReady || ttsInitializing) return;
+        ttsInitializing = true;
+        tts = new TextToSpeech(this, status -> runOnUiThread(() -> {
+            ttsInitializing = false;
+            if (status == TextToSpeech.SUCCESS && tts != null) {
+                ttsReady = true;
+                applyPreferredVoice();
+                emitVoiceEvent("tts_ready", "");
+                if (pendingSpeakText != null) {
+                    String t = pendingSpeakText;
+                    pendingSpeakText = null;
+                    speakNow(t, pendingSpeakLang, pendingSpeakRate, pendingSpeakPitch);
+                }
+            } else {
+                ttsReady = false;
+                pendingSpeakText = null;
+                emitVoiceEvent("error", "Mesin TTS Android tidak siap.");
+            }
+        }));
+    }
+
+    private void speakNow(String text, String langTag, float rate, float pitch) {
+        if (tts == null || !ttsReady) return;
+        try {
+            Locale loc = Locale.forLanguageTag(langTag);
+            tts.setLanguage(loc);
+            if (!preferredVoiceName.isEmpty()) applyPreferredVoice();
+            tts.setSpeechRate(rate);
+            tts.setPitch(pitch);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mnemos_tts");
+        } catch (Exception e) {
+            emitVoiceEvent("error", "Gagal memutar suara.");
+        }
+    }
+
+    private void applyPreferredVoice() {
+        if (tts == null || !ttsReady || preferredVoiceName.isEmpty()) return;
+        try {
+            Set<Voice> voices = tts.getVoices();
+            if (voices == null) return;
+            for (Voice v : voices) {
+                if (preferredVoiceName.equals(v.getName())) {
+                    tts.setVoice(v);
+                    return;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private static float clamp(float val, float min, float max) {
+        if (Float.isNaN(val)) return 1.0f;
+        return Math.max(min, Math.min(max, val));
+    }
+
+    private void emitVoiceEvent(String type, String text) {
+        if (web == null || !isLocalUrl(web.getUrl())) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", type);
+            if (text != null && !text.isEmpty()) {
+                obj.put("text", text);
+            }
+            String js = "window.__mnemosVoiceEvent && window.__mnemosVoiceEvent(" + obj.toString() + ");";
+            web.evaluateJavascript(js, null);
+        } catch (Exception ignored) { }
     }
 
     // Simpan file ke folder unduhan di dalam storage kerja MNEMOS / SOLUS
@@ -146,13 +359,27 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) web.goBack();
+        if (web != null && web.canGoBack()) web.goBack();
         else moveTaskToBack(true);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == VOICE) {
+            if (result == RESULT_OK && data != null) {
+                ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                String spoken = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                if (spoken != null && !spoken.trim().isEmpty()) {
+                    emitVoiceEvent("result", spoken.trim());
+                } else {
+                    emitVoiceEvent("cancel", "");
+                }
+            } else {
+                emitVoiceEvent("cancel", "");
+            }
+            return;
+        }
         if (request != PICK || pending == null) return;
         Uri[] uris = null;
         if (result == RESULT_OK && data != null) {
@@ -173,6 +400,21 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         open(i);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+            ttsReady = false;
+        }
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
     }
 
     private void applyDarkBars() {
@@ -204,9 +446,14 @@ public class MainActivity extends Activity {
         return u != null && "http".equals(u.getScheme()) && "127.0.0.1".equals(u.getHost());
     }
 
+    private static boolean isLocalUrl(String url) {
+        return url != null && isLocal(Uri.parse(url));
+    }
+
     private boolean open(Intent i) {
         Uri u = i == null ? null : i.getData();
         if (!isLocal(u)) return false;
+        currentPageLocal = true;
         web.loadUrl(u.toString());
         return true;
     }
