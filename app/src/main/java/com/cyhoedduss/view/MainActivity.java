@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int VOICE = 2;
     private static final int RENDER_PORT = 8788;
-    private static final int RENDER_SETTLE_MS = 1800;
+    private static final int RENDER_SETTLE_MS = 2500;
     private static final int RENDER_TIMEOUT_MS = 10000;
     private static final int RENDER_MAX_CHARS = 12000;
     private WebView web;
@@ -548,7 +548,7 @@ public class MainActivity extends Activity {
             }
             String target = parts[1];
             if ("/health".equals(target)) {
-                sendJson(out, 200, "{\"ok\":true,\"version\":\"0.7.0\"}");
+                sendJson(out, 200, "{\"ok\":true,\"version\":\"0.7.1\"}");
                 return;
             }
             if (!target.startsWith("/fetch?")) {
@@ -600,16 +600,29 @@ public class MainActivity extends Activity {
             if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
             if (host == null || host.trim().isEmpty()) return false;
             String low = host.trim().toLowerCase(Locale.ROOT);
-            if ("localhost".equals(low) || low.endsWith(".local")) return false;
-            InetAddress[] addrs = InetAddress.getAllByName(low);
-            for (InetAddress addr : addrs) {
-                if (addr.isLoopbackAddress() || addr.isAnyLocalAddress()
-                        || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
-                        || addr.isMulticastAddress()) {
+            if (low.startsWith("[") && low.endsWith("]")) {
+                low = low.substring(1, low.length() - 1);
+            }
+            if ("localhost".equals(low) || low.endsWith(".local") || low.endsWith(".localhost")
+                    || low.endsWith(".internal") || "0.0.0.0".equals(low) || "::1".equals(low)) {
+                return false;
+            }
+            if (low.matches("\\d+\\.\\d+\\.\\d+\\.\\d+")) {
+                String[] oct = low.split("\\.");
+                int a = Integer.parseInt(oct[0]);
+                int b = Integer.parseInt(oct[1]);
+                if (a == 0 || a == 10 || a == 127) return false;
+                if (a == 169 && b == 254) return false;
+                if (a == 172 && b >= 16 && b <= 31) return false;
+                if (a == 192 && b == 168) return false;
+                return true;
+            }
+            if (low.contains(":")) {
+                if (low.startsWith("fc") || low.startsWith("fd") || low.startsWith("fe80")) {
                     return false;
                 }
             }
-            return true;
+            return low.contains(".");
         } catch (Exception e) {
             return false;
         }
