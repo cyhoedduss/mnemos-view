@@ -543,16 +543,16 @@ public class MainActivity extends Activity {
             while ((line = in.readLine()) != null && !line.isEmpty()) { }
             String[] parts = requestLine.split(" ");
             if (parts.length < 2 || !"GET".equals(parts[0])) {
-                sendJson(out, 405, "{"ok":false,"error":"method_not_allowed"}");
+                sendJson(out, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}");
                 return;
             }
             String target = parts[1];
             if ("/health".equals(target)) {
-                sendJson(out, 200, "{"ok":true,"version":"0.7.0"}");
+                sendJson(out, 200, "{\"ok\":true,\"version\":\"0.7.0\"}");
                 return;
             }
             if (!target.startsWith("/fetch?")) {
-                sendJson(out, 404, "{"ok":false,"error":"not_found"}");
+                sendJson(out, 404, "{\"ok\":false,\"error\":\"not_found\"}");
                 return;
             }
             String rawQuery = target.substring("/fetch?".length());
@@ -565,7 +565,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (!isSafePublicHttpUrl(pageUrl)) {
-                sendJson(out, 400, "{"ok":false,"error":"unsafe_or_invalid_url"}");
+                sendJson(out, 400, "{\"ok\":false,\"error\":\"unsafe_or_invalid_url\"}");
                 return;
             }
             String rendered = renderPageText(pageUrl);
@@ -662,7 +662,7 @@ public class MainActivity extends Activity {
                                         "(function(){return document.body ? (document.body.innerText || '') : '';})()",
                                         raw -> {
                                             try {
-                                                Object parsed = new JSONTokener(raw == null ? """" : raw).nextValue();
+                                                Object parsed = new JSONTokener(raw == null ? "\"\"" : raw).nextValue();
                                                 String text = parsed instanceof String ? (String) parsed : "";
                                                 if (text.length() > RENDER_MAX_CHARS) {
                                                     text = text.substring(0, RENDER_MAX_CHARS);
