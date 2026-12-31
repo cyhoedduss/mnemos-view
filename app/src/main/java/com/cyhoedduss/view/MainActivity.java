@@ -11,6 +11,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
@@ -29,18 +31,37 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int VOICE = 2;
+    private static final int RENDER_PORT = 8788;
+    private static final int RENDER_SETTLE_MS = 1800;
+    private static final int RENDER_TIMEOUT_MS = 10000;
+    private static final int RENDER_MAX_CHARS = 12000;
     private WebView web;
+    private ServerSocket renderServer;
+    private Thread renderThread;
+    private volatile boolean renderRunning = false;
     private ValueCallback<Uri[]> pending;
     private volatile boolean currentPageLocal = false;
     private TextToSpeech tts;
@@ -129,6 +150,7 @@ public class MainActivity extends Activity {
             if (isLocal(u)) save(u);
         });
         setContentView(web);
+        startRenderServer();
         if (!open(getIntent())) {
             currentPageLocal = false;
             web.loadData("Buka Web Chat dari MNEMOS.", "text/plain; charset=utf-8", "utf-8");
@@ -442,6 +464,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopRenderServer();
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -478,6 +501,193 @@ public class MainActivity extends Activity {
             flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             decor.setSystemUiVisibility(flags);
         }
+    }
+
+    private void startRenderServer() {
+        if (renderRunning) return;
+        renderRunning = true;
+        renderThread = new Thread(() -> {
+            try {
+                InetAddress loopback = InetAddress.getByName("127.0.0.1");
+                renderServer = new ServerSocket(RENDER_PORT, 8, loopback);
+                while (renderRunning) {
+                    final Socket client = renderServer.accept();
+                    new Thread(() -> handleRenderClient(client), "mnemos-render-req").start();
+                }
+            } catch (Exception ignored) {
+            } finally {
+                renderRunning = false;
+            }
+        }, "mnemos-render-srv");
+        renderThread.setDaemon(true);
+        renderThread.start();
+    }
+
+    private void stopRenderServer() {
+        renderRunning = false;
+        ServerSocket srv = renderServer;
+        renderServer = null;
+        if (srv != null) {
+            try { srv.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private void handleRenderClient(Socket client) {
+        try (Socket sock = client;
+             BufferedReader in = new BufferedReader(
+                     new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+             OutputStream out = sock.getOutputStream()) {
+            String requestLine = in.readLine();
+            if (requestLine == null || requestLine.isEmpty()) return;
+            String line;
+            while ((line = in.readLine()) != null && !line.isEmpty()) { }
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2 || !"GET".equals(parts[0])) {
+                sendJson(out, 405, "{"ok":false,"error":"method_not_allowed"}");
+                return;
+            }
+            String target = parts[1];
+            if ("/health".equals(target)) {
+                sendJson(out, 200, "{"ok":true,"version":"0.7.0"}");
+                return;
+            }
+            if (!target.startsWith("/fetch?")) {
+                sendJson(out, 404, "{"ok":false,"error":"not_found"}");
+                return;
+            }
+            String rawQuery = target.substring("/fetch?".length());
+            String pageUrl = "";
+            for (String pair : rawQuery.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0 && "url".equals(pair.substring(0, eq))) {
+                    pageUrl = URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim();
+                    break;
+                }
+            }
+            if (!isSafePublicHttpUrl(pageUrl)) {
+                sendJson(out, 400, "{"ok":false,"error":"unsafe_or_invalid_url"}");
+                return;
+            }
+            String rendered = renderPageText(pageUrl);
+            JSONObject resp = new JSONObject();
+            resp.put("ok", rendered != null && !rendered.trim().isEmpty());
+            resp.put("url", pageUrl);
+            resp.put("text", rendered == null ? "" : rendered);
+            sendJson(out, 200, resp.toString());
+        } catch (Exception e) {
+            // Tutup koneksi dengan aman
+        }
+    }
+
+    private static void sendJson(OutputStream out, int code, String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String status = code == 200 ? "OK" : (code == 400 ? "Bad Request" : (code == 404 ? "Not Found" : "Error"));
+        String header = "HTTP/1.1 " + code + " " + status + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(header.getBytes(StandardCharsets.UTF_8));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static boolean isSafePublicHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            Uri u = Uri.parse(rawUrl);
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+            if (host == null || host.trim().isEmpty()) return false;
+            String low = host.trim().toLowerCase(Locale.ROOT);
+            if ("localhost".equals(low) || low.endsWith(".local")) return false;
+            InetAddress[] addrs = InetAddress.getAllByName(low);
+            for (InetAddress addr : addrs) {
+                if (addr.isLoopbackAddress() || addr.isAnyLocalAddress()
+                        || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
+                        || addr.isMulticastAddress()) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String renderPageText(final String pageUrl) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> result = new AtomicReference<>("");
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final AtomicReference<WebView> tempRef = new AtomicReference<>(null);
+        final Handler main = new Handler(Looper.getMainLooper());
+
+        final Runnable finish = () -> {
+            if (!done.compareAndSet(false, true)) return;
+            WebView wv = tempRef.getAndSet(null);
+            if (wv != null) {
+                try {
+                    wv.stopLoading();
+                    wv.destroy();
+                } catch (Exception ignored) { }
+            }
+            latch.countDown();
+        };
+
+        main.post(() -> {
+            if (isDestroyed() || isFinishing()) {
+                finish.run();
+                return;
+            }
+            try {
+                final WebView wv = new WebView(MainActivity.this);
+                tempRef.set(wv);
+                WebSettings ws = wv.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setLoadsImagesAutomatically(false);
+                ws.setBlockNetworkImage(true);
+                ws.setAllowFileAccess(false);
+                ws.setAllowContentAccess(false);
+                wv.setWebViewClient(new WebViewClient() {
+                    private final AtomicBoolean scheduled = new AtomicBoolean(false);
+
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        if (done.get() || !scheduled.compareAndSet(false, true)) return;
+                        main.postDelayed(() -> {
+                            if (done.get()) return;
+                            try {
+                                view.evaluateJavascript(
+                                        "(function(){return document.body ? (document.body.innerText || '') : '';})()",
+                                        raw -> {
+                                            try {
+                                                Object parsed = new JSONTokener(raw == null ? """" : raw).nextValue();
+                                                String text = parsed instanceof String ? (String) parsed : "";
+                                                if (text.length() > RENDER_MAX_CHARS) {
+                                                    text = text.substring(0, RENDER_MAX_CHARS);
+                                                }
+                                                result.set(text);
+                                            } catch (Exception ignored) { }
+                                            finish.run();
+                                        });
+                            } catch (Exception e) {
+                                finish.run();
+                            }
+                        }, RENDER_SETTLE_MS);
+                    }
+                });
+                main.postDelayed(finish, RENDER_TIMEOUT_MS);
+                wv.loadUrl(pageUrl);
+            } catch (Exception e) {
+                finish.run();
+            }
+        });
+
+        try {
+            latch.await(RENDER_TIMEOUT_MS + 1500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) { }
+        return result.get();
     }
 
     private static boolean isLocal(Uri u) {
