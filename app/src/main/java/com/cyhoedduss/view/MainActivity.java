@@ -417,10 +417,27 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private long lastBackAt = 0;
+
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else moveTaskToBack(true);
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        String url = (web != null && web.getUrl() != null) ? web.getUrl() : "";
+        boolean isImperium = url.contains("127.0.0.1:8790") || url.contains("localhost:8790");
+        if (isImperium) {
+            long now = System.currentTimeMillis();
+            if (now - lastBackAt < 1800L) {
+                moveTaskToBack(true);
+            } else {
+                lastBackAt = now;
+                Toast.makeText(this, "Geser kembali sekali lagi untuk keluar IMPERIUM", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        moveTaskToBack(true);
     }
 
     @Override
